@@ -1,0 +1,29 @@
+# Core LangChain & Orchestration
+langchain
+langchain-core
+langchain-community
+langchain-text-splitters
+langgraph
+
+# Vector Store & Retrieval
+chromadb
+langchain-chroma
+langchain-huggingface
+sentence-transformers
+pypdf
+
+# LLM Providers & Integrations
+langchain-google-genai
+google-genai
+langchain-groq
+
+# API & Utilities
+fastapi
+uvicorn
+pydantic
+pydantic-settings
+python-dotenv
+
+langgraph-checkpoint-postgres
+psycopg[binary,pool]
+tavily-python
