@@ -35,7 +35,9 @@ def get_vector_store():
         return _vector_store
 
 
-def search_documents(query: str, k: int = 3, selected_documents: list[str] | None = None):
+def search_documents(query: str, user_id: str, k: int = 3, selected_documents: list[str] | None = None):
+    from src.retrieval.document_registry import require_user
+    user_id = require_user(user_id)
 
     if selected_documents is not None and len(selected_documents) == 0:
         return []
@@ -43,14 +45,10 @@ def search_documents(query: str, k: int = 3, selected_documents: list[str] | Non
     vector_store = get_vector_store()
 
     search_kwargs = {"query": query, "k": k}
+    clauses = [{"user_id": user_id}]
     if selected_documents:
-        source_paths = [f"data/raw/{name}" for name in selected_documents]
-        search_kwargs["filter"] = {
-            "$or": [
-                {"file_name": {"$in": selected_documents}},
-                {"source": {"$in": source_paths}},
-            ]
-        }
+        clauses.append({"document_id": {"$in": selected_documents}})
+    search_kwargs["filter"] = clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
     results = vector_store.similarity_search_with_score(**search_kwargs)
 

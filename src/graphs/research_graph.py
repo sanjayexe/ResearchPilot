@@ -85,10 +85,10 @@ class ResearchState(TypedDict, total=False):
     retry_count: int
     max_retries: int
     selected_documents: list[str] | None
+    user_id: str
 
     # Search metadata
     search_source: str
-
 
 # --------------------------------------------------
 # 3. HELPER FUNCTIONS & CASUAL CHAT ROUTING
@@ -319,7 +319,7 @@ def retrieve_node(state: ResearchState):
     from src.retrieval.search import search_documents
 
     selected_documents = state.get("selected_documents")
-    results = search_documents(query, k=4, selected_documents=selected_documents)
+    results = search_documents(query, user_id=state["user_id"], k=4, selected_documents=selected_documents)
 
     if not results:
 

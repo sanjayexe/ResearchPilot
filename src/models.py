@@ -84,7 +84,7 @@ if GROQ_API_KEY and GROQ_MODEL:
 
         fallback_llm = ChatGroq(
             model=GROQ_MODEL,
-            api_key=GROQ_API_KEY,
+            api_key=GROQ_API_KEY, 
             temperature=0.3,
             max_retries=2,
             timeout=30,
@@ -96,7 +96,6 @@ resilient_llm = llm.with_fallbacks([fallback_llm]) if fallback_llm else llm
 
 
 def invoke_with_resilience(chain, inputs: dict, max_attempts: int = 2):
-    """Invoke an LCEL chain with backoff retries and clean 429/503 error classification."""
     last_error: Exception | None = None
 
     for attempt in range(max_attempts):

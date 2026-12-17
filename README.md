@@ -148,3 +148,31 @@ python test_tavily.py
 python test_research_planner.py
 python test_research_executor.py
 ```
+# Multi-user sign-in and legacy data
+
+ResearchPilot requires Streamlit OIDC login. Configure an identity provider in
+Streamlit Community Cloud **Secrets** or, for local development, in
+`.streamlit/secrets.toml` using Streamlit's `[auth]` settings:
+
+```toml
+[auth]
+redirect_uri = "https://YOUR-APP.streamlit.app/oauth2callback"
+cookie_secret = "A_LONG_RANDOM_SECRET"
+client_id = "YOUR_OIDC_CLIENT_ID"
+client_secret = "YOUR_OIDC_CLIENT_SECRET"
+server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+```
+
+The app derives its opaque owner ID from the verified OIDC issuer and subject.
+Users must sign in before app resources are shown. Do not accept a user ID from
+URL parameters or form fields.
+
+The app creates `researchpilot_threads` in Neon automatically. Existing
+checkpoint rows are deliberately not assigned to anyone and therefore do not
+appear in conversation lists. Back up the registry and ChromaDB before any
+manual legacy migration. Existing registry entries and Chroma chunks without
+`user_id` are quarantined from listing and retrieval. Do not bulk-assign them
+to users. If a legacy document must be restored, establish its owner from a
+trusted source and re-ingest it under that user's account; this creates new
+owner-tagged chunks while leaving old records untouched. Remove old records
+only after verifying the migration and taking a backup.

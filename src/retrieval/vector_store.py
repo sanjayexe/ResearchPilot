@@ -1,144 +1,57 @@
-
 import os
+from uuid import uuid4
 
 from src.retrieval.document_registry import (
-    _get_collection,
-    compute_file_hash,
-    find_duplicate_document,
-    get_registered_documents,
-    register_document,
-    unregister_document,
+    _get_collection, compute_file_hash, find_duplicate_document,
+    get_registered_documents, register_document, unregister_document, require_user,
 )
 
 
-def create_vector_store():
-    from src.retrieval.search import get_vector_store
-
-    summary = ingest_document("data/raw/rag_research.pdf")
-    vector_store = get_vector_store()
-
-    print("\n========== VECTOR STORE READY ==========\n")
-    print("Status:", summary.get("status"))
-    print("Total PDF pages:", summary.get("pages"))
-    print("Total chunks stored:", summary.get("chunks"))
-    print("Vector database: ChromaDB")
-    print("Storage location: chroma_db")
-
-    return vector_store
-
-
-def ingest_document(file_path: str) -> dict:
-    """Load, split, and index a single uploaded document into ChromaDB without duplicating chunks."""
+def ingest_document(file_path: str, user_id: str, document_id: str | None = None) -> dict:
+    user_id = require_user(user_id)
     from src.ingestion.pdf_loader import load_document
     from src.ingestion.text_splitter import split_documents
     from src.retrieval.search import get_vector_store
 
     file_name = os.path.basename(file_path)
-    normalized_source = f"data/raw/{file_name}"
     file_hash = compute_file_hash(file_path)
-
-    duplicate = find_duplicate_document(file_name, file_hash)
-    if duplicate is not None:
+    duplicate = find_duplicate_document(user_id, file_name, file_hash)
+    if duplicate:
         reason, existing = duplicate
-        print(
-            f"[Ingestion] Skipped duplicate '{file_name}' "
-            f"({reason}, matches '{existing['file_name']}')."
-        )
-        return {
-            "file_name": file_name,
-            "status": "skipped",
-            "reason": reason,
-            "existing_file": existing["file_name"],
-            "pages": existing.get("page_count", 0),
-            "chunks": existing.get("chunk_count", 0),
-        }
+        return {"file_name": file_name, "status": "skipped", "reason": reason,
+                "existing_file": existing["file_name"], "pages": existing.get("page_count", 0),
+                "chunks": existing.get("chunk_count", 0)}
 
+    document_id = document_id or str(uuid4())
     documents = load_document(file_path)
-    chunks = [
-        chunk
-        for chunk in split_documents(documents)
-        if chunk.page_content and chunk.page_content.strip()
-    ]
-
+    chunks = [c for c in split_documents(documents) if c.page_content and c.page_content.strip()]
     if not chunks:
-        raise ValueError(
-            f"No extractable text was found in '{file_name}'. "
-            "Please upload a text-based PDF, TXT, or MD file."
-        )
-
-    chunk_ids = []
+        raise ValueError(f"No extractable text was found in '{file_name}'.")
     for idx, chunk in enumerate(chunks):
-        chunk.metadata["source"] = normalized_source
-        chunk.metadata["file_name"] = file_name
-        chunk.metadata["file_hash"] = file_hash
-        chunk.metadata["chunk_index"] = idx
-        chunk_ids.append(f"{file_hash[:16]}:{idx}")
+        chunk.metadata.update({"source": file_path, "file_name": file_name,
+                               "file_hash": file_hash, "document_id": document_id,
+                               "user_id": user_id, "chunk_index": idx})
 
-    vector_store = get_vector_store()
-
-    # Replace any previous chunks from the same file name or hash to prevent duplicates.
-    try:
-        vector_store._collection.delete(
-            where={
-                "$or": [
-                    {"file_name": file_name},
-                    {"source": normalized_source},
-                    {"file_hash": file_hash},
-                ]
-            }
-        )
-    except Exception:
-        pass
-
-    vector_store.add_documents(chunks, ids=chunk_ids)
-
-    register_document(
-        file_name=file_name,
-        page_count=len(documents),
-        chunk_count=len(chunks),
-        file_hash=file_hash,
-    )
-
-    print(f"[Ingestion] Indexed '{file_name}': {len(documents)} pages, {len(chunks)} chunks.")
-
-    return {
-        "file_name": file_name,
-        "status": "indexed",
-        "pages": len(documents),
-        "chunks": len(chunks),
-    }
+    get_vector_store().add_documents(chunks, ids=[f"{document_id}:{i}" for i in range(len(chunks))])
+    register_document(user_id, document_id, file_name, len(documents), len(chunks), file_hash=file_hash)
+    return {"file_name": file_name, "document_id": document_id, "status": "indexed",
+            "pages": len(documents), "chunks": len(chunks)}
 
 
-def delete_document(file_name: str) -> None:
-    """Remove a document's chunks from ChromaDB, delete its raw file if present, and update registry."""
+def delete_document(user_id: str, document_id: str) -> bool:
+    user_id = require_user(user_id)
+    from src.retrieval.document_registry import get_document
+    entry = get_document(user_id, document_id)
+    if entry is None:
+        return False
     collection = _get_collection()
-    normalized_source = f"data/raw/{file_name}"
-
-    collection.delete(
-        where={
-            "$or": [
-                {"file_name": file_name},
-                {"source": normalized_source},
-            ]
-        }
-    )
-
-    raw_path = os.path.join("data", "raw", file_name)
-    if os.path.exists(raw_path):
-        try:
-            os.remove(raw_path)
-        except OSError:
-            pass
-
-    unregister_document(file_name)
-    print(f"[Ingestion] Deleted '{file_name}' from ChromaDB and document registry.")
+    collection.delete(where={"$and": [{"user_id": user_id}, {"document_id": document_id}]})
+    path = os.path.join("data", "raw", user_id, document_id, entry["file_name"])
+    if os.path.exists(path):
+        os.remove(path)
+    unregister_document(user_id, document_id)
+    return True
 
 
-def get_indexed_documents() -> list[dict]:
-    """Return a summary of all documents currently indexed in ChromaDB."""
-    return get_registered_documents()
-
-
-if __name__ == "__main__":
-
-    create_vector_store()
+def get_indexed_documents(user_id: str) -> list[dict]:
+    return get_registered_documents(user_id)

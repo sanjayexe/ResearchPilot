@@ -65,8 +65,8 @@ def format_documents(results):
     return "\n\n".join(context_parts)
 
 
-def run_rag(question: str, chat_history=None):
-    results = search_documents(question, k=4)
+def run_rag(question: str, user_id: str, chat_history=None):
+    results = search_documents(question, user_id=user_id, k=4)
 
     context = format_documents(results)
 

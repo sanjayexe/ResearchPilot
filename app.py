@@ -1,5 +1,4 @@
 
-import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -16,6 +15,29 @@ st.set_page_config(
     page_icon="🔍",
     layout="wide"
 )
+
+from src.auth import authenticated_user_id, is_authenticated
+if not is_authenticated(st.user):
+    st.title("ResearchPilot")
+    st.write("Sign in to access your private research workspace.")
+    try:
+        oidc_configured = bool(st.secrets.get("auth", {}).get("server_metadata_url"))
+    except Exception:
+        oidc_configured = False
+    if oidc_configured:
+        st.button("Sign in", on_click=st.login, type="primary")
+    else:
+        st.error("Authentication is not configured, so ResearchPilot cannot open a user workspace.")
+        st.markdown(
+            "Add the Streamlit OIDC `[auth]` settings from the README to "
+            "`.streamlit/secrets.toml` for local use or to Streamlit Community "
+            "Cloud Secrets for deployment, then restart the app."
+        )
+    st.stop()
+USER_ID = authenticated_user_id(st.user)
+if st.session_state.get("_identity_user_id") != USER_ID:
+    st.session_state.clear()
+    st.session_state["_identity_user_id"] = USER_ID
 
 
 # --------------------------------------------------
@@ -121,6 +143,8 @@ def get_thread_snapshot(thread_id):
     if thread_id in cached_snapshots:
         return cached_snapshots[thread_id]
 
+    ensure_thread_owner(thread_id)
+
     # Skip PostgreSQL lookup for a brand-new unsaved thread.
     if "saved_threads" in st.session_state and thread_id not in st.session_state.saved_threads:
         cached_snapshots[thread_id] = None
@@ -143,6 +167,11 @@ def get_conversation_history(thread_id):
     return snapshot.values.get("messages", [])
 
 
+def ensure_thread_owner(thread_id):
+    from src.database.thread_ownership import ensure_thread_owner as verify_owner
+    verify_owner(db_pool, thread_id, USER_ID)
+
+
 def get_saved_threads():
 
     """
@@ -156,14 +185,13 @@ def get_saved_threads():
     try:
 
         with db_pool.connection() as connection:
+            connection.execute("CREATE TABLE IF NOT EXISTS researchpilot_threads (thread_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now())")
 
             rows = connection.execute("""
-                SELECT thread_id
-                FROM checkpoints
-                GROUP BY thread_id
-                ORDER BY MAX(checkpoint_id) DESC
+                SELECT thread_id FROM researchpilot_threads
+                WHERE user_id = %s ORDER BY created_at DESC
                 LIMIT 20
-            """).fetchall()
+            """, (USER_ID,)).fetchall()
 
         threads = [
             row["thread_id"] if isinstance(row, dict) else row[0]
@@ -179,29 +207,6 @@ def get_saved_threads():
         return []
 
 
-CHAT_TITLES_PATH = os.path.join("data", "processed", "chat_titles.json")
-
-
-def _load_disk_titles() -> dict[str, str]:
-    if not os.path.exists(CHAT_TITLES_PATH):
-        return {}
-    try:
-        with open(CHAT_TITLES_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except (json.JSONDecodeError, OSError):
-        return {}
-
-
-def _save_disk_titles(titles: dict[str, str]) -> None:
-    try:
-        os.makedirs(os.path.dirname(CHAT_TITLES_PATH), exist_ok=True)
-        with open(CHAT_TITLES_PATH, "w", encoding="utf-8") as f:
-            json.dump(titles, f, indent=2)
-    except OSError:
-        pass
-
-
 def _extract_title_from_snapshot(snapshot) -> str:
     if snapshot and snapshot.values:
         for message in snapshot.values.get("messages", []):
@@ -213,7 +218,7 @@ def _extract_title_from_snapshot(snapshot) -> str:
 
 
 def preload_thread_titles(thread_ids: list[str]) -> None:
-    cached_titles = st.session_state.setdefault("thread_titles", _load_disk_titles())
+    cached_titles = st.session_state.setdefault("thread_titles", {})
     missing = [tid for tid in thread_ids if tid not in cached_titles]
     if not missing:
         return
@@ -229,12 +234,11 @@ def preload_thread_titles(thread_ids: list[str]) -> None:
             cached_snapshots[tid] = snap
             cached_titles[tid] = title
 
-    _save_disk_titles(cached_titles)
 
 
 def get_thread_title(thread_id):
 
-    cached_titles = st.session_state.setdefault("thread_titles", _load_disk_titles())
+    cached_titles = st.session_state.setdefault("thread_titles", {})
 
     if thread_id in cached_titles:
         return cached_titles[thread_id]
@@ -242,23 +246,32 @@ def get_thread_title(thread_id):
     snapshot = get_thread_snapshot(thread_id)
     formatted = _extract_title_from_snapshot(snapshot)
     cached_titles[thread_id] = formatted
-    if formatted != "New Chat":
-        _save_disk_titles(cached_titles)
     return formatted
 
 
 def create_new_chat():
     st.session_state.active_thread_id = str(uuid4())
+    register_new_thread(st.session_state.active_thread_id)
+
+
+def register_new_thread(thread_id):
+    with db_pool.connection() as connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS researchpilot_threads (thread_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now())")
+        connection.execute("INSERT INTO researchpilot_threads(thread_id, user_id) VALUES (%s, %s)", (thread_id, USER_ID))
 
 
 def select_thread(thread_id):
+    ensure_thread_owner(thread_id)
     st.session_state.active_thread_id = thread_id
 
 
 def delete_chat_thread(thread_id: str):
+    ensure_thread_owner(thread_id)
     checkpointer = getattr(graph, "checkpointer", None)
     if checkpointer is not None:
         checkpointer.delete_thread(thread_id)
+    with db_pool.connection() as connection:
+        connection.execute("DELETE FROM researchpilot_threads WHERE thread_id = %s AND user_id = %s", (thread_id, USER_ID))
 
     if "saved_threads" in st.session_state:
         st.session_state.saved_threads = [
@@ -269,10 +282,10 @@ def delete_chat_thread(thread_id: str):
     cached_titles = st.session_state.get("thread_titles", {})
     if thread_id in cached_titles:
         cached_titles.pop(thread_id, None)
-        _save_disk_titles(cached_titles)
 
     if st.session_state.get("active_thread_id") == thread_id:
         st.session_state.active_thread_id = str(uuid4())
+        register_new_thread(st.session_state.active_thread_id)
 
 
 @st.dialog("Delete Chat")
@@ -303,7 +316,7 @@ def get_cached_indexed_documents():
     try:
         from src.retrieval.vector_store import get_indexed_documents
 
-        docs = get_indexed_documents()
+        docs = get_indexed_documents(USER_ID)
         st.session_state.indexed_docs = docs
         return docs
     except Exception as error:
@@ -329,7 +342,8 @@ def process_uploaded_documents(uploaded_files):
 
     for uploaded_file in uploaded_files:
         safe_name = os.path.basename(uploaded_file.name)
-        save_path = os.path.join(raw_dir, safe_name)
+        document_id = str(uuid4())
+        save_path = os.path.join(raw_dir, USER_ID, document_id, safe_name)
 
         try:
             file_bytes = bytes(uploaded_file.getbuffer())
@@ -343,7 +357,7 @@ def process_uploaded_documents(uploaded_files):
                 })
                 continue
 
-            duplicate = find_duplicate_document(safe_name, file_hash)
+            duplicate = find_duplicate_document(USER_ID, safe_name, file_hash)
             if duplicate is not None:
                 reason, existing = duplicate
                 skipped.append({
@@ -353,10 +367,11 @@ def process_uploaded_documents(uploaded_files):
                 })
                 continue
 
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
             with open(save_path, "wb") as f:
                 f.write(file_bytes)
 
-            summary = ingest_document(save_path)
+            summary = ingest_document(save_path, USER_ID, document_id=document_id)
             if summary.get("status") == "skipped":
                 skipped.append(summary)
             else:
@@ -370,21 +385,22 @@ def process_uploaded_documents(uploaded_files):
     return indexed, skipped, errors
 
 
-def delete_indexed_document(file_name: str):
+def delete_indexed_document(document_id: str):
 
     from src.retrieval.vector_store import delete_document
 
     try:
-        delete_document(file_name)
+        deleted = delete_document(USER_ID, document_id)
+        if not deleted:
+            raise PermissionError("Document access denied.")
         if "indexed_docs" in st.session_state:
             st.session_state.indexed_docs = [
                 doc for doc in st.session_state.indexed_docs
-                if doc.get("file_name") != file_name
+                if doc.get("document_id") != document_id
             ]
-        st.session_state.pop(f"select_doc_{file_name}", None)
-        st.session_state["doc_delete_feedback"] = ("success", f"Deleted '{file_name}'.")
+        st.session_state["doc_delete_feedback"] = ("success", "Document deleted.")
     except Exception as error:
-        st.session_state["doc_delete_feedback"] = ("error", f"Failed to delete '{file_name}': {error}")
+        st.session_state["doc_delete_feedback"] = ("error", f"Failed to delete document: {error}")
 
 
 # --------------------------------------------------
@@ -394,6 +410,7 @@ def delete_indexed_document(file_name: str):
 if "active_thread_id" not in st.session_state:
 
     st.session_state.active_thread_id = str(uuid4())
+    register_new_thread(st.session_state.active_thread_id)
 
 
 # --------------------------------------------------
@@ -434,7 +451,7 @@ with st.sidebar:
                     processed, skipped, errors = process_uploaded_documents(uploaded_files)
 
                 for item in processed:
-                    st.session_state[f"select_doc_{item['file_name']}"] = True
+                    st.session_state[f"select_doc_{item['document_id']}"] = True
 
                 st.session_state["upload_feedback"] = (processed, skipped, errors)
                 st.session_state["uploader_key"] = uploader_key + 1
@@ -489,7 +506,8 @@ with st.sidebar:
             if filtered_docs:
                 for doc in filtered_docs:
                     file_name = doc["file_name"]
-                    select_key = f"select_doc_{file_name}"
+                    doc_id = doc["document_id"]
+                    select_key = f"select_doc_{doc_id}"
                     if select_key not in st.session_state:
                         st.session_state[select_key] = True
 
@@ -505,17 +523,17 @@ with st.sidebar:
                     with col_del:
                         st.button(
                             "🗑️",
-                            key=f"delete_doc_{file_name}",
+                            key=f"delete_doc_{doc_id}",
                             help=f"Delete {file_name}",
                             on_click=delete_indexed_document,
-                            args=(file_name,)
+                            args=(doc_id,)
                         )
             else:
                 st.caption("No matching documents found.")
 
             selected_count = sum(
                 1 for doc in indexed_docs
-                if st.session_state.get(f"select_doc_{doc['file_name']}", True)
+                if st.session_state.get(f"select_doc_{doc['document_id']}", True)
             )
             st.caption(f"Searching {selected_count} of {len(indexed_docs)} document(s)")
 
@@ -671,9 +689,9 @@ if question:
         with st.chat_message("assistant"):
 
             selected_documents = [
-                doc["file_name"]
+                doc["document_id"]
                 for doc in get_cached_indexed_documents()
-                if st.session_state.get(f"select_doc_{doc['file_name']}", True)
+                if st.session_state.get(f"select_doc_{doc['document_id']}", True)
             ]
 
             status_placeholder = st.empty()
@@ -692,6 +710,7 @@ if question:
                     "retry_count": 0,
                     "max_retries": 1,
                     "selected_documents": selected_documents,
+                    "user_id": USER_ID,
                 },
                 config=config,
                 stream_mode=["messages", "updates"],
@@ -735,7 +754,6 @@ if question:
         if cached_titles.get(active_thread_id, "New Chat") == "New Chat":
             q_text = question.strip()
             cached_titles[active_thread_id] = q_text[:38] + ("..." if len(q_text) > 38 else "")
-            _save_disk_titles(cached_titles)
         st.session_state.pop("saved_threads", None)
 
         # Rerun to load the authoritative saved graph state.
