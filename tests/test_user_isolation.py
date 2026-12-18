@@ -9,6 +9,7 @@ from src.retrieval import search
 from src.retrieval import vector_store
 from src.database.thread_ownership import ensure_thread_owner
 from src.auth import authenticated_user_id, is_authenticated
+from src.graphs.research_graph import retrieve_node, route_after_retrieval
 
 
 class FakeVectorStore:
@@ -130,6 +131,15 @@ class UserIsolationTests(unittest.TestCase):
         self.assertFalse(is_authenticated(user))
         with self.assertRaises(PermissionError):
             authenticated_user_id(user)
+
+    def test_empty_retrieval_state_is_json_safe_and_retries(self):
+        import json
+        state = {"question": "Explain this", "user_id": "user-a", "retry_count": 0}
+        with patch("src.retrieval.search.search_documents", return_value=[]):
+            update = retrieve_node(state)
+        self.assertIsNone(update["best_distance"])
+        json.dumps(update, allow_nan=False)
+        self.assertEqual(route_after_retrieval({**state, **update, "max_retries": 1}), "retry")
 
 
 if __name__ == "__main__":

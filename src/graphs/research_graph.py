@@ -1,6 +1,7 @@
 
 import os
 import re
+import math
 from typing import TypedDict, Annotated
 
 from langgraph.graph import StateGraph, START, END
@@ -326,7 +327,7 @@ def retrieve_node(state: ResearchState):
         return {
             "context": "",
             "sources": [],
-            "best_distance": float("inf")
+            "best_distance": None,
         }
 
     context = format_documents(results)
@@ -337,17 +338,16 @@ def retrieve_node(state: ResearchState):
                 str(document.metadata.get("source", "Unknown"))
             ),
             "page": (document.metadata.get("page") + 1) if isinstance(document.metadata.get("page"), int) else "N/A",
-            "distance": round(float(score), 4),
+            "distance": round(float(score), 4) if math.isfinite(float(score)) else None,
         }
         for document, score in results
     ]
 
-    best_distance = min(
-        float(score)
-        for _, score in results
-    )
+    finite_distances = [float(score) for _, score in results if math.isfinite(float(score))]
+    best_distance = min(finite_distances) if finite_distances else None
 
-    print(f"[Node] Best retrieval distance: {best_distance:.4f}")
+    if best_distance is not None:
+        print(f"[Node] Best retrieval distance: {best_distance:.4f}")
 
     return {
         "context": context,
@@ -363,13 +363,17 @@ def retrieve_node(state: ResearchState):
 
 def route_after_retrieval(state: ResearchState):
 
-    best_distance = state.get("best_distance", float("inf"))
+    best_distance = state.get("best_distance")
 
     retry_count = state.get("retry_count", 0)
 
     max_retries = state.get("max_retries", 1)
 
-    if best_distance <= DISTANCE_THRESHOLD:
+    if (
+        isinstance(best_distance, (int, float))
+        and math.isfinite(best_distance)
+        and best_distance <= DISTANCE_THRESHOLD
+    ):
 
         print("[Router] Relevant results found.")
 
