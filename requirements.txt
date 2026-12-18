@@ -1,5 +1,5 @@
 # Core LangChain & Orchestration
-streamlit>=1.42
+streamlit[auth]>=1.66
 langchain
 langchain-core
 langchain-community

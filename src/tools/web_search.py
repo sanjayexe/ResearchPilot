@@ -1,17 +1,16 @@
-import os
-
-from dotenv import load_dotenv
 from langchain_core.tools import tool
 from tavily import TavilyClient
+from dotenv import load_dotenv
+from src.config.secrets import get_config_value
 
 load_dotenv()
 
 
 def get_tavily_client():
-    api_key = os.getenv("TAVILY_API_KEY")
+    api_key = get_config_value("TAVILY_API_KEY")
 
     if not api_key:
-        raise ValueError("TAVILY_API_KEY is missing from .env")
+        raise ValueError("TAVILY_API_KEY is missing from Streamlit Secrets or the local environment")
 
     return TavilyClient(api_key=api_key)
 

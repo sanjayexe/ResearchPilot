@@ -1,5 +1,4 @@
 
-import os
 from functools import lru_cache
 
 import psycopg
@@ -7,16 +6,17 @@ from dotenv import load_dotenv
 from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
+from src.config.secrets import get_config_value
 
 load_dotenv()
 
 
 @lru_cache(maxsize=1)
 def get_checkpointer(): 
-    database_url = os.getenv("DATABASE_URL")
+    database_url = get_config_value("DATABASE_URL")
 
     if not database_url:
-        raise ValueError("DATABASE_URL is missing from .env")
+        raise ValueError("DATABASE_URL is missing from Streamlit Secrets or the local environment")
 
     # Verify PostgreSQL connectivity first.
     with psycopg.connect(database_url, connect_timeout=5):

@@ -155,6 +155,15 @@ Streamlit Community Cloud **Secrets** or, for local development, in
 `.streamlit/secrets.toml` using Streamlit's `[auth]` settings:
 
 ```toml
+# Service credentials are top-level. Gemini and Neon are required;
+# Tavily is required for web research; Groq is optional.
+DATABASE_URL = "YOUR_NEON_CONNECTION_STRING"
+GEMINI_API_KEY = "YOUR_GEMINI_KEY"
+GEMINI_MODEL = "YOUR_GEMINI_MODEL"
+TAVILY_API_KEY = "YOUR_TAVILY_KEY"
+GROQ_API_KEY = "YOUR_GROQ_KEY"
+GROQ_MODEL = "YOUR_GROQ_MODEL"
+
 [auth]
 redirect_uri = "https://YOUR-APP.streamlit.app/oauth2callback"
 cookie_secret = "A_LONG_RANDOM_SECRET"
@@ -162,6 +171,9 @@ client_id = "YOUR_OIDC_CLIENT_ID"
 client_secret = "YOUR_OIDC_CLIENT_SECRET"
 server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
 ```
+
+The app reads these values from Streamlit Secrets in Cloud and from environment
+variables (including `.env`) during local development. Never commit real values.
 
 The app derives its opaque owner ID from the verified OIDC issuer and subject.
 Users must sign in before app resources are shown. Do not accept a user ID from
