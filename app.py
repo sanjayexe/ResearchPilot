@@ -143,12 +143,13 @@ def get_thread_snapshot(thread_id):
     if thread_id in cached_snapshots:
         return cached_snapshots[thread_id]
 
-    ensure_thread_owner(thread_id)
-
-    # Skip PostgreSQL lookup for a brand-new unsaved thread.
-    if "saved_threads" in st.session_state and thread_id not in st.session_state.saved_threads:
+    # A fresh chat has a server-generated ID but is not persisted until its
+    # first prompt is submitted.
+    if thread_id not in st.session_state.get("saved_threads", []):
         cached_snapshots[thread_id] = None
         return None
+
+    ensure_thread_owner(thread_id)
 
     config = get_thread_config(thread_id)
     snapshot = graph.get_state(config)
@@ -185,11 +186,14 @@ def get_saved_threads():
     try:
 
         with db_pool.connection() as connection:
-            connection.execute("CREATE TABLE IF NOT EXISTS researchpilot_threads (thread_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now())")
-
             rows = connection.execute("""
-                SELECT thread_id FROM researchpilot_threads
-                WHERE user_id = %s ORDER BY created_at DESC
+                SELECT rt.thread_id FROM public.researchpilot_threads AS rt
+                WHERE rt.user_id = %s
+                  AND EXISTS (
+                      SELECT 1 FROM public.checkpoints AS cp
+                      WHERE cp.thread_id = rt.thread_id
+                  )
+                ORDER BY rt.created_at DESC
                 LIMIT 20
             """, (USER_ID,)).fetchall()
 
@@ -251,17 +255,24 @@ def get_thread_title(thread_id):
 
 def create_new_chat():
     st.session_state.active_thread_id = str(uuid4())
-    register_new_thread(st.session_state.active_thread_id)
 
 
 def register_new_thread(thread_id):
     with db_pool.connection() as connection:
-        connection.execute("CREATE TABLE IF NOT EXISTS researchpilot_threads (thread_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now())")
-        connection.execute("INSERT INTO researchpilot_threads(thread_id, user_id) VALUES (%s, %s)", (thread_id, USER_ID))
+        connection.execute(
+            "INSERT INTO public.researchpilot_threads(thread_id, user_id) "
+            "VALUES (%s, %s) ON CONFLICT (thread_id) DO NOTHING",
+            (thread_id, USER_ID),
+        )
+    ensure_thread_owner(thread_id)
 
 
 def select_thread(thread_id):
-    ensure_thread_owner(thread_id)
+    saved_threads = st.session_state.get("saved_threads", [])
+    if thread_id not in saved_threads and thread_id != st.session_state.get("active_thread_id"):
+        raise PermissionError("Conversation access denied.")
+    if thread_id in saved_threads:
+        ensure_thread_owner(thread_id)
     st.session_state.active_thread_id = thread_id
 
 
@@ -271,7 +282,7 @@ def delete_chat_thread(thread_id: str):
     if checkpointer is not None:
         checkpointer.delete_thread(thread_id)
     with db_pool.connection() as connection:
-        connection.execute("DELETE FROM researchpilot_threads WHERE thread_id = %s AND user_id = %s", (thread_id, USER_ID))
+        connection.execute("DELETE FROM public.researchpilot_threads WHERE thread_id = %s AND user_id = %s", (thread_id, USER_ID))
 
     if "saved_threads" in st.session_state:
         st.session_state.saved_threads = [
@@ -285,7 +296,6 @@ def delete_chat_thread(thread_id: str):
 
     if st.session_state.get("active_thread_id") == thread_id:
         st.session_state.active_thread_id = str(uuid4())
-        register_new_thread(st.session_state.active_thread_id)
 
 
 @st.dialog("Delete Chat")
@@ -403,6 +413,20 @@ def delete_indexed_document(document_id: str):
         st.session_state["doc_delete_feedback"] = ("error", f"Failed to delete document: {error}")
 
 
+@st.dialog("Delete document")
+def confirm_delete_document(document_id: str, file_name: str):
+    st.warning("This will permanently delete the document and its indexed chunks.")
+    st.text(file_name)
+    cancel, delete = st.columns(2)
+    with cancel:
+        if st.button("Cancel", key="cancel_delete_document", use_container_width=True):
+            st.rerun()
+    with delete:
+        if st.button("Delete", key="confirm_delete_document", type="primary", use_container_width=True):
+            delete_indexed_document(document_id)
+            st.rerun()
+
+
 # --------------------------------------------------
 # SESSION INITIALIZATION
 # --------------------------------------------------
@@ -410,7 +434,6 @@ def delete_indexed_document(document_id: str):
 if "active_thread_id" not in st.session_state:
 
     st.session_state.active_thread_id = str(uuid4())
-    register_new_thread(st.session_state.active_thread_id)
 
 
 # --------------------------------------------------
@@ -438,11 +461,14 @@ with st.sidebar:
             key=f"document_uploader_{uploader_key}"
         )
 
+        st.info("Choose your files, then select **Process & Index** to add them to the Knowledge Base.")
+
         if uploaded_files:
 
             if st.button(
                 "📥 Process & Index",
                 key="process_docs_button",
+                type="primary",
                 use_container_width=True
             ):
 
@@ -521,13 +547,12 @@ with st.sidebar:
                             f"📅 {doc['upload_date']} · {doc['page_count']}p · {doc['chunk_count']} chunks"
                         )
                     with col_del:
-                        st.button(
+                        if st.button(
                             "🗑️",
                             key=f"delete_doc_{doc_id}",
                             help=f"Delete {file_name}",
-                            on_click=delete_indexed_document,
-                            args=(doc_id,)
-                        )
+                        ):
+                            confirm_delete_document(doc_id, file_name)
             else:
                 st.caption("No matching documents found.")
 
@@ -697,6 +722,10 @@ if question:
             status_placeholder = st.empty()
             answer_placeholder = st.empty()
             status_placeholder.caption("🔍 Processing...")
+
+            # Persist ownership only when a real prompt is about to be saved.
+            if active_thread_id not in st.session_state.get("saved_threads", []):
+                register_new_thread(active_thread_id)
 
             streamed_text = ""
             final_answer = ""

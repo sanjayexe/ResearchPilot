@@ -179,10 +179,13 @@ The app derives its opaque owner ID from the verified OIDC issuer and subject.
 Users must sign in before app resources are shown. Do not accept a user ID from
 URL parameters or form fields.
 
-The app creates `researchpilot_threads` in Neon automatically. Existing
-checkpoint rows are deliberately not assigned to anyone and therefore do not
-appear in conversation lists. Back up the registry and ChromaDB before any
-manual legacy migration. Existing registry entries and Chroma chunks without
+Before first use, run [`migrations/001_researchpilot_threads.sql`](migrations/001_researchpilot_threads.sql)
+once in the Neon SQL Editor using a database role permitted to create tables.
+If the app uses a different role in `DATABASE_URL`, grant that role `SELECT`,
+`INSERT`, and `DELETE` on `public.researchpilot_threads`. Existing checkpoint
+rows are deliberately not assigned to anyone and therefore do not appear in
+conversation lists. Back up the registry and ChromaDB before any manual legacy
+migration. Existing registry entries and Chroma chunks without
 `user_id` are quarantined from listing and retrieval. Do not bulk-assign them
 to users. If a legacy document must be restored, establish its owner from a
 trusted source and re-ingest it under that user's account; this creates new
